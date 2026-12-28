@@ -1,0 +1,168 @@
+gradle.buildFinished { result ->
+    Throwable error = result.failure
+    for(int n=0; error!=null && n<16; n++){
+        def kind=error.class.simpleName
+        if(kind in ['FileNotFoundException','AccessDeniedException','NoSuchFileException','ZipException','IllegalArgumentException','NullPointerException','UnsupportedOperationException','NoSuchMethodError','NoClassDefFoundError','OutOfMemoryError','IOException','ExecException','TransformException','ClassNotFoundException','InvalidUserDataException','MissingPropertyException','MissingMethodException','UnknownHostException','ProcessException','LinkageError','GradleException','IllegalStateException','ExceptionInInitializerError'])
+            println 'ATELIER_CAUSE_'+kind
+        error=error.cause
+    }
+}
+// Fixed local recipe My Mirror, no scripts from the source ZIP.
+println 'ATELIER_AGP_APPLY'
+apply plugin: 'com.android.application'
+println 'ATELIER_AGP_READY'
+gradle.projectsEvaluated { println 'ATELIER_AGP_GRAPH' }
+gradle.taskGraph.whenReady { println 'ATELIER_AGP_EXEC' }
+def cfg=new Properties()
+file('atelier.properties').withInputStream { cfg.load(it) }
+android {
+    namespace 'fr.myauto.app'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'fr.mymirror.app'
+        minSdk 26
+        targetSdk 36
+        versionCode cfg.getProperty('code').toInteger()
+        versionName cfg.getProperty('version')
+    }
+    sourceSets.main.java.srcDirs=[]
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildTypes.release { minifyEnabled false }
+    lint { checkReleaseBuilds false }
+    packaging {
+        resources {
+            excludes += ['META-INF/versions/**','META-INF/DEPENDENCIES']
+            merges += ['META-INF/LICENSE*','META-INF/NOTICE*']
+        }
+    }
+}
+def libs=fileTree('mirror-libs') { include '*.jar' }
+if(libs.files.size()!=4) throw new GradleException('ATELIER_MIRROR_LIBS')
+dependencies { implementation libs }
+def src=fileTree('src/main/java') { include '**/*.java' }
+def dest=file('build/mirror-classes')
+def compileMirror=tasks.register('compileMirrorJava') {
+    dependsOn 'processReleaseResources'
+    inputs.files(src).withPropertyName('sources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(libs).withPropertyName('libraries155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('order155',providers.provider { libs.files.collect { project.relativePath(it) } })
+    inputs.files(file('platform.jar')).withPropertyName('sdk155').withPathSensitivity(PathSensitivity.NAME_ONLY)
+    inputs.files(fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).withPropertyName('resources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    if(System.getenv('ATELIER_TASK_DIR')) outputs.cacheIf('Atelier SHA-256') { true }
+    outputs.dir(dest)
+    doLast {
+        project.delete(dest)
+        dest.mkdirs()
+        def started=System.nanoTime()
+        println 'ATELIER_JAVAC_BEGIN'
+        def cp=files('platform.jar',libs,fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).asPath
+        def argv=['-proc:none','-source','17','-target','17','-encoding','UTF-8','-classpath',cp,'-d',dest.path]+src.files.collect {it.path}.sort()
+        if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,argv as String[])!=0) throw new GradleException('ATELIER_MIRROR_JAVAC')
+        println 'ATELIER_JAVAC_DONE'
+        println 'ATELIER_TIME_JAVA_MS='+((System.nanoTime()-started).intdiv(1000000L))
+    }
+}
+android.applicationVariants.all { variant ->
+    if (variant.name=='release') variant.registerPreJavacGeneratedBytecode(files(dest).builtBy(compileMirror))
+}
+
+// Reuse only the verified AGP 8.13.2 intermediates for the four pinned library jars.
+gradle.projectsEvaluated {
+    tasks.named('desugarReleaseFileDependencies').configure { t ->
+        println 'ATELIER_BC_DEX_OUTPUTS='+t.outputs.files.files
+        t.setActions([])
+        t.doLast {
+            def output=file('build/intermediates/external_file_lib_dex_archives/release/desugarReleaseFileDependencies').canonicalFile
+            def synthetic=file('build/intermediates/global_synthetics_file_lib/release/desugarReleaseFileDependencies').canonicalFile
+            if (t.outputs.files.files.collect { it.canonicalFile }.toSet() != [output,synthetic].toSet())
+                throw new GradleException('ATELIER_BC_DEX_LAYOUT')
+            project.delete(output,synthetic)
+            output.mkdirs(); synthetic.mkdirs()
+            def names=['0_bcprov-jdk18on-1.87.jar','1_bcpkix-jdk18on-1.87.jar','2_bctls-jdk18on-1.87.jar','3_bcutil-jdk18on-1.87.jar']
+            if(file('mirror-dex').listFiles()?.collect { it.name }?.toSet()!=names.toSet())
+                throw new GradleException('ATELIER_BC_DEX_MISSING')
+            copy { from file('mirror-dex'); into output; include names }
+            if(output.listFiles()?.collect { it.name }?.toSet()!=names.toSet()) throw new GradleException('ATELIER_BC_DEX_COPY')
+            println 'ATELIER_BC_DEX_REUSED='+output.listFiles().length
+        }
+    }
+}
+
+// Cache only the AGP task output for an exact match of every freshly compiled class.
+// Both the Bouncy Castle jars and these cache zip files have already been checked
+// against SHA-256 in the signed app before this private build starts.
+gradle.projectsEvaluated {
+    tasks.named('dexBuilderRelease').configure { t ->
+        t.doFirst {
+            if(t.dexParams.minSdkVersion.get()!=26 || t.dexParams.debuggable.get() || !t.dexParams.withDesugaring.get() || !t.dexParams.enableApiModeling.get())
+                throw new GradleException('ATELIER_MIRROR_CODE_CONFIG')
+            def rJars=fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}.files
+            if(rJars.size()!=1)throw new GradleException('ATELIER_MIRROR_R_JAR')
+            def rJar=rJars.first().canonicalFile
+            def classDir=dest.canonicalFile
+            def digest={ InputStream source ->
+                def hash=java.security.MessageDigest.getInstance('SHA-256')
+                source.withCloseable { stream ->
+                    byte[] buf=new byte[65536]
+                    for(int n;(n=stream.read(buf))!=-1;)hash.update(buf,0,n)
+                }
+                hash.digest().encodeHex().toString()
+            }
+            def manifest=new TreeMap<String,String>()
+            fileTree(classDir){include '**/*.class'}.files.each { f ->
+                manifest.put('app/'+classDir.toPath().relativize(f.toPath()).toString().replace('\\','/'),digest(f.newInputStream()))
+            }
+            new java.util.zip.ZipFile(rJar).withCloseable { zip ->
+                zip.entries().each { e ->
+                    if(!e.directory && e.name.endsWith('.class'))manifest.put('r/'+e.name,digest(zip.getInputStream(e)))
+                }
+            }
+            def expected=manifest.collect { k,v -> k+' '+v+'\n' }.join('')
+            // AGP's only nonempty project inputs here must be the same two verified sets.
+            def allRoots=t.projectClasses.files
+            if(!allRoots.any {it.canonicalFile==classDir} || !allRoots.any {it.canonicalFile==rJar})
+                throw new GradleException('ATELIER_MIRROR_UNEXPECTED_INPUTS')
+            def unexpected=allRoots.findAll { f -> f.canonicalFile!=rJar && f.canonicalFile!=classDir && f.exists() &&
+                (!f.isDirectory() || !fileTree(f){include '**/*.class'}.isEmpty()) }
+            if(!unexpected.isEmpty() || !t.subProjectClasses.files.isEmpty() || !t.externalLibClasses.files.isEmpty() || !t.mixedScopeClasses.files.isEmpty())
+                throw new GradleException('ATELIER_MIRROR_UNEXPECTED_INPUTS')
+            File chosen=null
+            for(String name:['code-17.zip','code-21.zip']){
+                def candidate=file('mirror-code/'+name)
+                if(!candidate.isFile())continue
+                new java.util.zip.ZipFile(candidate).withCloseable { zip ->
+                    def entry=zip.getEntry('classes.sha256')
+                    if(entry!=null && entry.size<32768 && zip.getInputStream(entry).withCloseable { it.getText('UTF-8') }==expected)
+                        chosen=candidate
+                }
+                if(chosen!=null)break
+            }
+            if(chosen==null){
+                // Do not return an obsolete dex or claim success. Original AGP fallback remains.
+                println 'ATELIER_MIRROR_CODE_CACHE_MISS'
+                return
+            }
+            def layoutNames=['external_libs_dex_archive_with_artifact_transforms','global_synthetics_external_libs_artifact_transform',
+                'external_libs_dex_archive','global_synthetics_external_lib','mixed_scope_dex_archive','global_synthetics_mixed_scope',
+                'project_dex_archive','global_synthetics_project','sub_project_dex_archive','global_synthetics_subproject']
+            def outputs=layoutNames.collect { file('build/intermediates/'+it+'/release/dexBuilderRelease/out').canonicalFile }.toSet()
+            if(t.outputs.files.files.collect {it.canonicalFile}.toSet()!=outputs)
+                throw new GradleException('ATELIER_MIRROR_CODE_LAYOUT')
+            def output=t.projectOutputs.dex.get().asFile.canonicalFile
+            if(output!=file('build/intermediates/project_dex_archive/release/dexBuilderRelease/out').canonicalFile)
+                throw new GradleException('ATELIER_MIRROR_CODE_LAYOUT')
+            outputs.each { f -> project.delete(f); if(!f.mkdirs())throw new GradleException('ATELIER_MIRROR_CODE_DIR') }
+            copy {
+                from zipTree(chosen)
+                include 'out/**'
+                includeEmptyDirs=false
+                eachFile { details -> details.path=details.path.substring(4) }
+                into output
+            }
+            if(fileTree(output).files.size()!=56)throw new GradleException('ATELIER_MIRROR_CODE_COPY')
+            println 'ATELIER_MIRROR_CODE_CACHE_HIT'
+            throw new org.gradle.api.tasks.StopExecutionException('My Mirror · classes compilées identiques')
+        }
+    }
+}

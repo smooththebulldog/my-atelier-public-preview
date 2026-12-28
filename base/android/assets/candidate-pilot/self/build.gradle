@@ -1,0 +1,104 @@
+plugins { id 'com.android.application' version '9.5.3' }
+assert gradle.gradleVersion == '9.9.4'
+assert JavaVersion.current() == JavaVersion.VERSION_17
+println 'ATELIER_CANDIDATE_ACTUAL_GRADLE=9.9.4'
+println 'ATELIER_CANDIDATE_ACTUAL_JAVA=17'
+def exactManifest=file('base/android/AndroidManifest.xml').getText('UTF-8')
+def legacySdk='<uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>'
+if(exactManifest.count(legacySdk)!=1) throw new GradleException('ATELIER_SELF_MANIFEST')
+def normalized=file('build/self-normalized/AndroidManifest.xml')
+normalized.parentFile.mkdirs()
+def normalizedText=exactManifest.replace(legacySdk,'')
+if(normalizedText.contains('<uses-sdk')) throw new GradleException('ATELIER_SELF_MANIFEST')
+if(!normalized.isFile()||normalized.getText('UTF-8')!=normalizedText)normalized.setText(normalizedText,'UTF-8')
+android {
+ namespace 'fr.atelier.mobile'
+ compileSdk { version = release(37) { minorApiLevel = 0 } }
+ buildToolsVersion '37.0.0'
+ defaultConfig {
+  applicationId 'fr.atelier.mobile'
+  minSdk 28
+  targetSdk 36
+  versionCode 151
+  versionName '0.5.102'
+  ndk { abiFilters 'arm64-v8a' }
+ }
+ sourceSets.main {
+  manifest.srcFile normalized
+  java.srcDirs=[]
+  res.srcDirs=['base/android/res']
+  assets.srcDirs=['base/android/assets']
+  jniLibs.srcDirs=['base/native']
+ }
+ packaging { jniLibs { useLegacyPackaging=true; keepDebugSymbols += ['**/*.so'] }; resources { merges += ['META-INF/LICENSE.md','META-INF/NOTICE.md'] } }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+ buildTypes.release { minifyEnabled true; proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"),"base/salon.pro" }
+}
+def inventory=file('base/runtime.sha256').readLines()
+if(inventory.size()!=87) throw new GradleException('ATELIER_SELF_INVENTORY')
+def listed=new LinkedHashMap()
+inventory.each { line ->
+ def (sha,path)=line.split('  ',2)
+ if(!(sha==~ /[0-9a-f]{64}/)||!(path==~ /[A-Za-z0-9_.\/-]+\.(aar|jar)/)||path.contains('..'))throw new GradleException('ATELIER_SELF_INVENTORY')
+ if(listed.containsKey(path)&&listed[path]!=sha) throw new GradleException('ATELIER_SELF_INVENTORY')
+ listed[path]=sha
+}
+if(listed.size()!=84) throw new GradleException('ATELIER_SELF_INVENTORY')
+def libs=listed.keySet().collect{file("atelier-libs/"+it)}
+def actual=fileTree('atelier-libs'){include '**/*.jar','**/*.aar'}.files
+if(libs.toSet()!=actual) throw new GradleException('ATELIER_SELF_FILES')
+libs.each{f-> if(!f.isFile()||java.security.MessageDigest.getInstance('SHA-256').digest(f.bytes).encodeHex().toString()!=listed[project.relativePath(f).replaceFirst('^atelier-libs/','')])throw new GradleException('ATELIER_SELF_HASH')}
+println 'ATELIER_SELF_87_REFERENCES_VERIFIED'
+dependencies { implementation files(libs) }
+def cpOut=file('build/atelier-aar-classes')
+def compileDeps=tasks.register('extractAtelierClasspath') {
+ inputs.files(libs)
+ outputs.dir(cpOut)
+ doLast {
+  project.delete(cpOut); cpOut.mkdirs()
+  libs.findAll{it.name.endsWith('.aar')}.eachWithIndex{aar,i->
+   def target=new File(cpOut,"aar-"+i);target.mkdirs()
+   copy {from zipTree(aar);include 'classes.jar','libs/*.jar';into target}
+  }
+ }
+}
+def classpath={ files(android.bootClasspath,libs.findAll{it.name.endsWith('.jar')},fileTree(cpOut){include '**/*.jar'}) }
+def kotlinOut=file('build/classes/salon')
+def compileKotlin=tasks.register('compileAtelierKotlin') {
+ dependsOn compileDeps,'generateReleaseResources'
+ inputs.files(libs,fileTree('base/salon'){include '**/*.kt'},file('base/android/src/fr/atelier/mobile/ActivityConsole.java'))
+ outputs.dir(kotlinOut)
+ doLast {
+  project.delete(kotlinOut);kotlinOut.mkdirs()
+  println 'ATELIER_SELF_KOTLIN'
+  def tools=fileTree(new File(gradle.gradleHomeDir,'lib')) { include 'kotlin-*.jar','trove4j*.jar','annotations-*.jar','kotlinx-coroutines*.jar' }
+  new URLClassLoader(tools.collect { it.toURI().toURL() } as URL[],ClassLoader.platformClassLoader).withCloseable { cl ->
+   def compiler=cl.loadClass('org.jetbrains.kotlin.cli.jvm.K2JVMCompiler').getDeclaredConstructor().newInstance()
+   def argv=['-language-version','2.2','-no-stdlib','-no-reflect','-jvm-target','1.8','-classpath',classpath().asPath,'-d',kotlinOut.path,file('base/salon').path,file('base/android/src/fr/atelier/mobile/ActivityConsole.java').path]
+   if(compiler.exec(System.err,argv as String[]).toString()!='OK') throw new GradleException('ATELIER_SELF_KOTLIN')
+  }
+ }
+}
+def salonJar=tasks.register('salonJar',Jar){
+ dependsOn compileKotlin
+ from kotlinOut
+ archiveFileName='salon.jar'
+ destinationDirectory=layout.buildDirectory.dir('salon')
+}
+dependencies { implementation files(salonJar) }
+def src=fileTree('base/android/src'){include '**/*.java'}
+def dest=file('build/atelier-classes')
+def compileAtelier=tasks.register('compileAtelierJava') {
+ dependsOn 'processReleaseResources',salonJar,compileDeps
+ inputs.files(src,libs,salonJar)
+ outputs.dir(dest)
+ doLast {
+  project.delete(dest);dest.mkdirs()
+  def cp=files(classpath(),fileTree('build/intermediates'){include '**/R.jar'},salonJar.get().archiveFile.get().asFile)
+  println 'ATELIER_JAVAC_BEGIN'
+  def argv=['-proc:none','-source','17','-target','17','-encoding','UTF-8','-classpath',cp.asPath,'-d',dest.path]+src.files.collect{it.path}.sort()
+  if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,argv as String[])!=0)throw new GradleException('ATELIER_SELF_JAVAC')
+  println 'ATELIER_JAVAC_DONE'
+ }
+}
+android.applicationVariants.all{v->if(v.name=='release')v.registerPreJavacGeneratedBytecode(files(dest).builtBy(compileAtelier))}

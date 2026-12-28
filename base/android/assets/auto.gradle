@@ -1,0 +1,91 @@
+gradle.buildFinished { result ->
+    Throwable error = result.failure
+    for(int n=0; error!=null && n<16; n++){
+        def kind=error.class.simpleName
+        if(kind in ['FileNotFoundException','AccessDeniedException','NoSuchFileException','ZipException','IllegalArgumentException','NullPointerException','UnsupportedOperationException','NoSuchMethodError','NoClassDefFoundError','OutOfMemoryError','IOException','ExecException','TransformException','ClassNotFoundException','InvalidUserDataException','MissingPropertyException','MissingMethodException','UnknownHostException','ProcessException','LinkageError','GradleException','IllegalStateException','ExceptionInInitializerError'])
+            println 'ATELIER_CAUSE_'+kind
+        error=error.cause
+    }
+}
+// Fixed local recipe My Auto, no scripts from the source ZIP.
+println 'ATELIER_AGP_APPLY'
+apply plugin: 'com.android.application'
+println 'ATELIER_AGP_READY'
+gradle.projectsEvaluated { println 'ATELIER_AGP_GRAPH' }
+gradle.taskGraph.whenReady { println 'ATELIER_AGP_EXEC' }
+def cfg=new Properties()
+file('atelier.properties').withInputStream { cfg.load(it) }
+android {
+    namespace 'fr.myauto.app'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'fr.myauto.app'
+        minSdk 26
+        targetSdk 36
+        versionCode cfg.getProperty('code').toInteger()
+        versionName cfg.getProperty('version')
+    }
+    sourceSets.main.java.srcDirs=[]
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildTypes.release { minifyEnabled false }
+    lint { checkReleaseBuilds false }
+    packaging {
+        resources {
+            excludes += ['META-INF/versions/**','META-INF/DEPENDENCIES']
+            merges += ['META-INF/LICENSE*','META-INF/NOTICE*']
+        }
+    }
+}
+def libs=fileTree('mirror-libs') { include '*.jar' }
+if(libs.files.size()!=4) throw new GradleException('ATELIER_AUTO_LIBS')
+dependencies { implementation libs }
+def src=fileTree('src/main/java') { include '**/*.java' }
+def dest=file('build/auto-classes')
+def compileAuto=tasks.register('compileAutoJava') {
+    dependsOn 'processReleaseResources'
+    inputs.files(src).withPropertyName('sources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(libs).withPropertyName('libraries155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('order155',providers.provider { libs.files.collect { project.relativePath(it) } })
+    inputs.files(file('platform.jar')).withPropertyName('sdk155').withPathSensitivity(PathSensitivity.NAME_ONLY)
+    inputs.files(fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).withPropertyName('resources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    if(System.getenv('ATELIER_TASK_DIR')) outputs.cacheIf('Atelier SHA-256') { true }
+    outputs.dir(dest)
+    doLast {
+        project.delete(dest)
+        dest.mkdirs()
+        def started=System.nanoTime()
+        println 'ATELIER_JAVAC_BEGIN'
+        def cp=files('platform.jar',libs,fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).asPath
+        def argv=['-proc:none','-source','17','-target','17','-encoding','UTF-8','-classpath',cp,'-d',dest.path]+src.files.collect {it.path}.sort()
+        if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,argv as String[])!=0) throw new GradleException('ATELIER_AUTO_JAVAC')
+        println 'ATELIER_JAVAC_DONE'
+        println 'ATELIER_TIME_JAVA_MS='+((System.nanoTime()-started).intdiv(1000000L))
+    }
+}
+android.applicationVariants.all { variant ->
+    if (variant.name=='release') variant.registerPreJavacGeneratedBytecode(files(dest).builtBy(compileAuto))
+}
+
+// Reuse only the verified AGP 8.13.2 intermediates for the four pinned library jars.
+gradle.projectsEvaluated {
+    tasks.named('desugarReleaseFileDependencies').configure { t ->
+        println 'ATELIER_BC_DEX_OUTPUTS='+t.outputs.files.files
+        t.setActions([])
+        t.doLast {
+            def output=file('build/intermediates/external_file_lib_dex_archives/release/desugarReleaseFileDependencies').canonicalFile
+            def synthetic=file('build/intermediates/global_synthetics_file_lib/release/desugarReleaseFileDependencies').canonicalFile
+            if (t.outputs.files.files.collect { it.canonicalFile }.toSet() != [output,synthetic].toSet())
+                throw new GradleException('ATELIER_BC_DEX_LAYOUT')
+            project.delete(output,synthetic)
+            output.mkdirs(); synthetic.mkdirs()
+            def names=['0_bcprov-jdk18on-1.87.jar','1_bcpkix-jdk18on-1.87.jar','2_bctls-jdk18on-1.87.jar','3_bcutil-jdk18on-1.87.jar']
+            if(file('mirror-dex').listFiles()?.collect { it.name }?.toSet()!=names.toSet())
+                throw new GradleException('ATELIER_BC_DEX_MISSING')
+            copy { from file('mirror-dex'); into output; include names }
+            if(output.listFiles()?.collect { it.name }?.toSet()!=names.toSet()) throw new GradleException('ATELIER_BC_DEX_COPY')
+            println 'ATELIER_BC_DEX_REUSED='+output.listFiles().length
+        }
+    }
+}
+

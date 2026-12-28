@@ -1,0 +1,7 @@
+<resources>
+    <style name="AtelierTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#38A8FF</item>
+        <item name="android:colorControlActivated">#38A8FF</item>
+        <item name="android:colorControlHighlight">#3338A8FF</item>
+    </style>
+</resources>

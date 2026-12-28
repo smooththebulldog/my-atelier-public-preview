@@ -1,0 +1,135 @@
+// APK-owned cache for the exact external-file DEX task. Never stores the application code or APK.
+import java.nio.file.*
+import java.security.MessageDigest
+import java.util.zip.*
+class AtelierDexCache {
+    static final long LIMIT=32L*1024*1024
+    static String sha(InputStream input){
+        def d=MessageDigest.getInstance('SHA-256'); byte[] b=new byte[65536]
+        input.withCloseable { s -> for(int n;(n=s.read(b))!=-1;) d.update(b,0,n) }
+        d.digest().encodeHex().toString()
+    }
+    static String sha(File f){sha(f.newInputStream())}
+    static String strHash(String s){sha(new ByteArrayInputStream(s.getBytes('UTF-8')))}
+    // ZIP metadata is intentionally excluded; the exact names and decompressed bytes are not.
+    static String jarHash(File f){
+        if(!f.isFile() || f.length()>128L*1024*1024)throw new IOException('DEX input unavailable')
+        if(!f.name.endsWith('.jar')&&!f.name.endsWith('.zip'))return sha(f)
+        def rows=new TreeMap<String,String>(); long budget=256L*1024*1024
+        new ZipFile(f).withCloseable { z -> z.entries().each { e ->
+            if(!e.directory){
+                if(e.name.contains('\n')||e.name.contains('\r')||e.size<0||(budget-=e.size)<0||rows.size()>=30000||rows.containsKey(e.name))throw new IOException('DEX input invalid')
+                rows[e.name]=sha(z.getInputStream(e))
+            }
+        }}
+        strHash(rows.collect{k,v->v+' '+k+'\n'}.join(''))
+    }
+    static String key(String tool,Map props,Collection classes,Collection cp,Collection boot){
+        if(!(tool==~ /[0-9a-f]{64}/)||props.keySet()!=['minSdkVersion','debuggable','libConfiguration','enableApiModeling'].toSet()||classes.size()>128||cp.size()>128||boot.size()>128)throw new IOException('DEX config unsupported')
+        def lines=['atelier-dex-v1',tool]
+        props.keySet().sort().each{k->lines.add(k+' '+strHash(String.valueOf(props[k])))}
+        [classes,cp,boot].eachWithIndex{fs,i->lines.add('group '+i+' '+fs.size());fs.each{File f->
+            if(!(f.name==~ /[A-Za-z0-9_.-]{1,180}/))throw new IOException('DEX input name invalid')
+            lines.add(f.name+' '+jarHash(f))
+        }}
+        strHash(lines.join('\n')+'\n')
+    }
+    static Set outputs(Collection<File> classes){
+        def names=new LinkedHashSet<String>()
+        classes.eachWithIndex{File f,int i ->
+            // FileDependenciesTask has no output for metadata-only JARs.
+            boolean hasClasses=new ZipFile(f).withCloseable{z->z.entries().any{e->!e.directory&&e.name.endsWith('.class')&&e.name!='module-info.class'&&!(e.name==~ /META-INF\/versions\/[0-9]+\/module-info[.]class/)}}
+            if(hasClasses)names.add(i+'_'+f.name)
+        }
+        names
+    }
+    static boolean pathOk(String n){n.length()<=240 && n==~ /(?:out|synthetic)\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*/ && !n.split('/').any{it=='.'||it=='..'}}
+    static void wipe(File f){if(f.exists()&&!f.deleteDir())throw new IOException('DEX cache cleanup failed')}
+    static Map scan(File out,File syn,Set expected){
+        Map<String,File> files=new TreeMap<>(); long bytes=0
+        [out,syn].eachWithIndex { File dir,int i ->
+            if(!dir.isDirectory())throw new IOException('DEX output missing')
+            dir.eachFileRecurse(groovy.io.FileType.FILES) { File f ->
+                if(Files.isSymbolicLink(f.toPath()) || !f.canonicalFile.toPath().startsWith(dir.canonicalFile.toPath()))throw new IOException('DEX path invalid')
+                String n=(i==0?'out/':'synthetic/')+dir.toPath().relativize(f.toPath()).toString().replace('\\','/')
+                if(!pathOk(n)||files.size()>=512||(bytes+=f.length())>LIMIT)throw new IOException('DEX output too large')
+                files[n]=f
+            }
+        }
+        if(files.keySet().findAll{it.startsWith('out/')}.collect{it.substring(4)}.toSet()!=expected)throw new IOException('DEX output list different')
+        files
+    }
+    static void write(File archive,String key,Set expected,File out,File syn){
+        def files=scan(out,syn,expected); if(files.isEmpty())return
+        archive.parentFile.mkdirs(); File tmp=File.createTempFile('dex-','.part',archive.parentFile)
+        try {
+            def manifest='atelier-dex-v1 '+key+'\n'+files.collect{k,v->sha(v)+' '+k+'\n'}.join('')
+            new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tmp))).withCloseable { z ->
+                z.putNextEntry(new ZipEntry('manifest.txt'));z.write(manifest.getBytes('US-ASCII'));z.closeEntry()
+                files.each { n,f -> z.putNextEntry(new ZipEntry(n));f.withInputStream{it.transferTo(z)};z.closeEntry() }
+            }
+            if(tmp.length()>LIMIT)throw new IOException('DEX archive too large')
+            Files.move(tmp.toPath(),archive.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+        } finally {tmp.delete()}
+    }
+    static boolean restore(File archive,String key,Set expected,File out,File syn){
+        if(!archive.isFile()||archive.length()>LIMIT||Files.isSymbolicLink(archive.toPath()))return false
+        File tmp=null
+        try {
+            out.parentFile.mkdirs();tmp=Files.createTempDirectory(out.parentFile.toPath(),'dex-restore-').toFile()
+            File outTmp=new File(tmp,'out');outTmp.mkdirs();File synTmp=new File(tmp,'synthetic');synTmp.mkdirs()
+            new ZipFile(archive).withCloseable { z ->
+                def me=z.getEntry('manifest.txt');if(me==null||me.size<1||me.size>65536)throw new IOException('DEX manifest missing')
+                String[] rows=z.getInputStream(me).withCloseable{it.getText('US-ASCII')}.split('\n')
+                if(rows[0]!='atelier-dex-v1 '+key||rows.length<2||rows.length>513)throw new IOException('DEX key different')
+                Map<String,String> wanted=new TreeMap<>()
+                for(int i=1;i<rows.length;i++){def row=rows[i].split(' ',2);if(row.length!=2||!(row[0]==~ /[a-f0-9]{64}/)||!pathOk(row[1])||wanted.put(row[1],row[0])!=null)throw new IOException('DEX manifest invalid')}
+                if(wanted.keySet().findAll{it.startsWith('out/')}.collect{it.substring(4)}.toSet()!=expected || z.size()!=wanted.size()+1)throw new IOException('DEX entries different')
+                long remaining=LIMIT
+                wanted.each { n,h ->
+                    def e=z.getEntry(n);if(e==null||e.isDirectory()||e.size<0||(remaining-=e.size)<0)throw new IOException('DEX entry invalid')
+                    File f=new File(tmp,n);f.parentFile.mkdirs();long count=0;byte[] b=new byte[65536]
+                    z.getInputStream(e).withCloseable { input -> f.withOutputStream { output -> for(int k;(k=input.read(b))!=-1;){if((count+=k)>e.size)throw new IOException('DEX entry size');output.write(b,0,k)} } }
+                    if(count!=e.size||sha(f)!=h)throw new IOException('DEX digest different')
+                }
+            }
+            scan(outTmp,synTmp,expected)
+            wipe(out);wipe(syn);syn.parentFile.mkdirs()
+            try{Files.move(outTmp.toPath(),out.toPath(),StandardCopyOption.ATOMIC_MOVE);Files.move(synTmp.toPath(),syn.toPath(),StandardCopyOption.ATOMIC_MOVE)}catch(Exception move){wipe(out);wipe(syn);return false}
+            return true
+        } catch(Exception miss){return false} finally {if(tmp!=null)tmp.deleteDir()}
+    }
+}
+
+def dexBase=System.getenv('ATELIER_DEX_CACHE'),dexTool=System.getenv('ATELIER_DEX_TOOLCHAIN')
+if(dexBase&&dexTool){
+    def cacheDir=new File(dexBase)
+    gradle.projectsEvaluated {
+        def task=tasks.findByName('desugarReleaseFileDependencies')
+        if(task==null||!task.class.name.startsWith('com.android.build.gradle.internal.tasks.DexFileDependenciesTask'))return
+        def state=[key:null,entries:null,out:null,syn:null,hit:false]
+        // Gradle's normal cache can still restore this task. Never change its inputs or output layout.
+        task.doFirst { t ->
+            try {
+                def out=t.outputDirectory.get().asFile.canonicalFile,syn=t.outputGlobalSynthetics.get().asFile.canonicalFile
+                if(t.outputs.files.files.collect{it.canonicalFile}.toSet()!=[out,syn].toSet()||!out.toPath().startsWith(layout.buildDirectory.get().asFile.canonicalFile.toPath())||!syn.toPath().startsWith(layout.buildDirectory.get().asFile.canonicalFile.toPath()))return
+                def classes=t.classes.files.toList();if(classes.empty)return
+                def entries=AtelierDexCache.outputs(classes);if(entries.empty)return
+                def key=AtelierDexCache.key(dexTool,t.inputs.properties,classes,t.classpath.files,t.bootClasspath.files)
+                state.key=key;state.entries=entries;state.out=out;state.syn=syn
+                File local=new File(cacheDir,key+'.zip');String seedPath=System.getenv('ATELIER_DEX_SEED')
+                for(File candidate:([local]+(seedPath?[new File(seedPath)]:[]))){
+                    if(AtelierDexCache.restore(candidate,key,entries,out,syn)){
+                        state.hit=true;println 'ATELIER_DEX_CACHE_HIT='+entries.size();local.setLastModified(System.currentTimeMillis());break
+                    }
+                }
+                if(!state.hit)println 'ATELIER_DEX_CACHE_MISS'
+            }catch(Exception unsupported){println 'ATELIER_DEX_CACHE_MISS'}
+            if(state.hit)throw new org.gradle.api.tasks.StopExecutionException('Atelier: external DEX verified')
+        }
+        gradle.buildFinished { result ->
+            if(result.failure!=null||state.key==null||state.hit||task.state.failure!=null)return
+            try{AtelierDexCache.write(new File(cacheDir,state.key+'.zip'),state.key,state.entries,state.out,state.syn);println 'ATELIER_DEX_CACHE_SAVED'}catch(Exception ignored){println 'ATELIER_DEX_CACHE_NOT_SAVED'}
+        }
+    }
+}

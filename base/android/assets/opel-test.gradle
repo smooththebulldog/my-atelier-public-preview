@@ -1,0 +1,62 @@
+gradle.buildFinished { result ->
+    Throwable error = result.failure
+    for(int n=0; error!=null && n<16; n++){
+        def kind=error.class.simpleName
+        if(kind in ['FileNotFoundException','AccessDeniedException','NoSuchFileException','ZipException','IllegalArgumentException','NullPointerException','UnsupportedOperationException','NoSuchMethodError','NoClassDefFoundError','OutOfMemoryError','IOException','ExecException','TransformException','ClassNotFoundException','InvalidUserDataException','MissingPropertyException','MissingMethodException','UnknownHostException','ProcessException','LinkageError','GradleException','IllegalStateException','ExceptionInInitializerError'])
+            println 'ATELIER_CAUSE_'+kind
+        error=error.cause
+    }
+}
+// Fixed local recipe My Opel Plus, no scripts from the source ZIP.
+println 'ATELIER_AGP_APPLY'
+apply plugin: 'com.android.application'
+println 'ATELIER_AGP_READY'
+gradle.projectsEvaluated { println 'ATELIER_AGP_GRAPH' }
+gradle.taskGraph.whenReady { println 'ATELIER_AGP_EXEC' }
+android {
+    namespace 'fr.opelplus'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'fr.opelplus'
+        minSdk 28
+        targetSdk 36
+        versionCode 13
+        versionName '0.1.13'
+    }
+    sourceSets.main.java.srcDirs=[]
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildTypes.release { minifyEnabled false }
+    lint { checkReleaseBuilds false }
+    packaging {
+        resources {
+            excludes += ['META-INF/versions/**','META-INF/DEPENDENCIES']
+            merges += ['META-INF/LICENSE*','META-INF/NOTICE*']
+        }
+    }
+}
+def libs=fileTree('opel-libs') { include '*.jar' }
+if(libs.files.size()!=2) throw new GradleException('ATELIER_OPEL_LIBS')
+dependencies { implementation libs }
+def src=fileTree('src/main/java') { include '**/*.java' }
+def dest=file('build/opel-classes')
+def compileOpel=tasks.register('compileOpelJava') {
+    dependsOn 'processReleaseResources'
+    inputs.files(src,libs)
+    outputs.dir(dest)
+    doLast {
+        project.delete(dest)
+        dest.mkdirs()
+        def started=System.nanoTime()
+        println 'ATELIER_JAVAC_BEGIN'
+        def cp=files('platform.jar',libs,fileTree('build/intermediates'){include '**/R.jar'}).asPath
+        def argv=['-proc:none','-source','8','-target','8','-encoding','UTF-8','-classpath',cp,'-d',dest.path]+src.files.collect {it.path}.sort()
+        if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,argv as String[])!=0) throw new GradleException('ATELIER_OPEL_JAVAC')
+        println 'ATELIER_JAVAC_DONE'
+        println 'ATELIER_TIME_JAVA_MS='+((System.nanoTime()-started).intdiv(1000000L))
+    }
+}
+android.applicationVariants.all { variant ->
+    if (variant.name=='release') variant.registerPreJavacGeneratedBytecode(files(dest).builtBy(compileOpel))
+}
+

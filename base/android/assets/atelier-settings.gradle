@@ -1,0 +1,8 @@
+rootProject.name='atelier-probe'
+gradle.beforeProject { p ->
+    def jars=p.fileTree('agp'){ include '*.jar' }.files.sort()
+    def cp=org.gradle.internal.classpath.DefaultClassPath.of(jars)
+    def digest=org.gradle.internal.hash.HashCode.fromString(p.file('plugin.sha256').text.trim())
+    def scope=p.classLoaderScope.parent.createLockedChild('atelierAgp',null,cp,digest,null)
+    p.classLoaderScope.export(scope.localClassLoader)
+}

@@ -1,0 +1,23 @@
+plugins { id 'com.android.application' version '9.5.3' }
+assert gradle.gradleVersion == '9.9.4'
+assert JavaVersion.current() == JavaVersion.VERSION_17
+println 'ATELIER_CANDIDATE_ACTUAL_GRADLE=9.9.4'
+println 'ATELIER_CANDIDATE_ACTUAL_JAVA=17'
+android {
+ namespace 'fr.opelplus'
+ compileSdk { version = release(37) { minorApiLevel = 0 } }
+ buildToolsVersion '37.0.0'
+ defaultConfig { applicationId 'fr.opelplus'; minSdk 28; targetSdk 36; versionCode 14; versionName '0.1.14' }
+ sourceSets { main { manifest.srcFile 'app/src/main/AndroidManifest.xml'; java.srcDirs=['app/src/main/java']; res.srcDirs=['app/src/main/res']; assets.srcDirs=['app/src/main/assets'] } }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+ buildTypes { release { minifyEnabled false } }
+}
+dependencies { implementation 'com.google.code.gson:gson:2.11.0' }
+
+// The Android JNI launcher is not a general command-line JVM.
+// Use the pinned JNI javac as an explicit command-line compiler; no Gradle Worker JVM.
+tasks.withType(JavaCompile).configureEach {
+ options.fork=true
+ options.forkOptions.executable=new File(System.getProperty('java.home'),'bin/javac').absolutePath
+ options.incremental=false
+}

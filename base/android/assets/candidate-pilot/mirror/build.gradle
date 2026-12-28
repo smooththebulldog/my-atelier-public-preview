@@ -1,0 +1,82 @@
+plugins { id 'com.android.application' version '9.5.3' }
+assert gradle.gradleVersion == '9.9.4'
+assert JavaVersion.current() == JavaVersion.VERSION_17
+println 'ATELIER_CANDIDATE_ACTUAL_GRADLE=9.9.4'
+println 'ATELIER_CANDIDATE_ACTUAL_JAVA=17'
+android {
+ namespace 'fr.myauto.app'
+ compileSdk { version = release(37) { minorApiLevel = 0 } }
+ buildToolsVersion '37.0.0'
+ defaultConfig { applicationId 'fr.mymirror.app'; minSdk 26; targetSdk 36; versionCode 125; versionName '0.3.25-mirror-personal' }
+ sourceSets { main { manifest.srcFile 'app/src/main/AndroidManifest.xml'; java.srcDirs=['app/src/main/java']; res.srcDirs=['app/src/main/res']; assets.srcDirs=['app/src/main/assets'] } }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+ buildTypes { release { minifyEnabled false } }
+ packaging { resources { excludes += ['META-INF/versions/**','META-INF/DEPENDENCIES']; merges += ['META-INF/LICENSE*','META-INF/NOTICE*'] } }
+}
+def libs=fileTree('mirror-libs') { include '*.jar' }
+if(libs.files.size()!=4) throw new GradleException('ATELIER_BAD_LIBS')
+dependencies { implementation libs }
+tasks.withType(JavaCompile).configureEach {
+ options.fork=true
+ options.forkOptions.executable=new File(System.getProperty('java.home'),'bin/javac').absolutePath
+ options.incremental=false
+}
+
+// Reuse only exact verified DEX output for the four pinned library jars, AGP 9.5.3 / SDK 37 / minSdk 26.
+gradle.projectsEvaluated {
+ tasks.named('desugarReleaseFileDependencies').configure { t ->
+  t.setActions([])
+  t.doLast {
+   def output=file('build/intermediates/external_file_lib_dex_archives/release/desugarReleaseFileDependencies').canonicalFile
+   def synthetic=file('build/intermediates/global_synthetics_file_lib/release/desugarReleaseFileDependencies').canonicalFile
+   if(t.outputs.files.files.collect { it.canonicalFile }.toSet()!=[output,synthetic].toSet()) throw new GradleException('ATELIER_BC_DEX_LAYOUT')
+   def hashes=['0_bcprov-jdk18on-1.87.jar':'8cf6739120f608d059f7dbfca20613d2b740c1559e243a373e809c49f7e02d52','1_bcpkix-jdk18on-1.87.jar':'c20145daa9c5c3927d6aaff322d0e8bb308a3f73511a247963acc6baf0299ba0','2_bctls-jdk18on-1.87.jar':'dda92393bb21284cb0cf7f047633efcddff138762e52f822f19fe4ab2e1bbcee','3_bcutil-jdk18on-1.87.jar':'c6d1b372612be3a02ca46d20641acfd37de63af9eb50c5c96141e7e6a1d8a599']
+   if(file('candidate-bc-dex').listFiles()?.collect { it.name }?.toSet()!=hashes.keySet()) throw new GradleException('ATELIER_BC_DEX_MISSING')
+   hashes.each { n,h ->
+    if(java.security.MessageDigest.getInstance('SHA-256').digest(file('candidate-bc-dex/'+n).bytes).encodeHex().toString()!=h) throw new GradleException('ATELIER_BC_DEX_HASH')
+   }
+   project.delete(output,synthetic); output.mkdirs(); synthetic.mkdirs()
+   copy { from file('candidate-bc-dex'); into output; include hashes.keySet() }
+   if(output.listFiles()?.collect { it.name }?.toSet()!=hashes.keySet()) throw new GradleException('ATELIER_BC_DEX_COPY')
+   println 'ATELIER_BC_DEX_REUSED='+hashes.size()
+  }
+ }
+}
+
+// Only exact freshly compiled project classes and resource classes may reuse candidate DEX.
+gradle.projectsEvaluated {
+ tasks.named('dexBuilderRelease').configure { t ->
+  t.doFirst {
+   if(t.dexParams.minSdkVersion.get()!=26 || t.dexParams.debuggable.get() || !t.dexParams.withDesugaring.get() || !t.dexParams.enableApiModeling.get()) throw new GradleException('ATELIER_PROJECT_DEX_CONFIG')
+   def rJar=file('build/intermediates/compile_and_runtime_r_class_jar/release/processReleaseResources/R.jar').canonicalFile
+   if(!rJar.isFile())throw new GradleException('ATELIER_PROJECT_DEX_R_JAR')
+   def classDir=file('build/intermediates/javac/release/compileReleaseJavaWithJavac/classes').canonicalFile
+   def digest={ InputStream source -> def hash=java.security.MessageDigest.getInstance('SHA-256'); source.withCloseable{stream->byte[] buf=new byte[65536];for(int c;(c=stream.read(buf))!=-1;)hash.update(buf,0,c)};hash.digest().encodeHex().toString() }
+   def manifest=new TreeMap<String,String>()
+   fileTree(classDir){include '**/*.class'}.files.each { f -> manifest.put('app/'+classDir.toPath().relativize(f.toPath()).toString().replace('\\','/'),digest(f.newInputStream())) }
+   new java.util.zip.ZipFile(rJar).withCloseable { zip ->zip.entries().each { e -> if(!e.directory&&e.name.endsWith('.class'))manifest.put('r/'+e.name,digest(zip.getInputStream(e))) } }
+   def expected=manifest.collect{k,v->k+' '+v+'\n'}.join('')
+   def allRoots=t.projectClasses.files
+   if(!allRoots.any {it.canonicalFile==classDir} || !allRoots.any {it.canonicalFile==rJar})throw new GradleException('ATELIER_PROJECT_DEX_INPUTS')
+   def unexpected=allRoots.findAll { f -> f.canonicalFile!=rJar && f.canonicalFile!=classDir && f.exists() && (!f.isDirectory() || !fileTree(f){include '**/*.class'}.isEmpty()) }
+   if(!unexpected.isEmpty()||!t.subProjectClasses.files.isEmpty()||!t.externalLibClasses.files.isEmpty()||!t.mixedScopeClasses.files.isEmpty())throw new GradleException('ATELIER_PROJECT_DEX_INPUTS')
+   File chosen=file('candidate-project-dex.zip')
+   if(!chosen.isFile()||digest(chosen.newInputStream())!='6bede266282723252c6bba31064d2b58eb0ce444fa12d66136e17c0b89d9c738')throw new GradleException('ATELIER_PROJECT_DEX_HASH')
+   boolean matches=false
+   new java.util.zip.ZipFile(chosen).withCloseable { zip -> def e=zip.getEntry('classes.sha256');matches=e!=null&&e.size<32768&&zip.getInputStream(e).withCloseable { it.getText('UTF-8') }==expected }
+   if(!matches){println 'ATELIER_VEHICLE_CODE_CACHE_MISS';return}
+   def layoutNames=['external_libs_dex_archive_with_artifact_transforms','global_synthetics_external_libs_artifact_transform','external_libs_dex_archive','global_synthetics_external_lib','mixed_scope_dex_archive','global_synthetics_mixed_scope','project_dex_archive','global_synthetics_project','sub_project_dex_archive','global_synthetics_subproject']
+   def outputs=layoutNames.collect { file('build/intermediates/'+it+'/release/dexBuilderRelease/out').canonicalFile }.toSet()
+   def metadata=['dex_archive_input_jar_hashes','dex_number_of_buckets_file','desugar_graph'].collect { file('build/intermediates/'+it+'/release/dexBuilderRelease/out').canonicalFile }.toSet()
+   if(t.outputs.files.files.collect {it.canonicalFile}.toSet()!=outputs)throw new GradleException('ATELIER_PROJECT_DEX_LAYOUT')
+   def output=t.projectOutputs.dex.get().asFile.canonicalFile
+   if(output!=file('build/intermediates/project_dex_archive/release/dexBuilderRelease/out').canonicalFile)throw new GradleException('ATELIER_PROJECT_DEX_LAYOUT')
+   // Staging is disposable and never reused as an incremental project build; no host graph/paths are copied.
+   outputs.each { f -> project.delete(f); if(!f.mkdirs())throw new GradleException('ATELIER_PROJECT_DEX_DIR') };metadata.each { f -> project.delete(f) }
+   copy { from zipTree(chosen);include 'out/**';includeEmptyDirs=false;eachFile{ details -> details.path=details.path.substring(4) };into output }
+   if(fileTree(output).files.size()!=56)throw new GradleException('ATELIER_PROJECT_DEX_COPY')
+   println 'ATELIER_VEHICLE_CODE_CACHE_HIT'
+   throw new org.gradle.api.tasks.StopExecutionException('Classes compilées identiques ; DEX vérifié réutilisé')
+  }
+ }
+}

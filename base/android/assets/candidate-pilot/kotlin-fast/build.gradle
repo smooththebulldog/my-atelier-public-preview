@@ -1,0 +1,24 @@
+assert gradle.gradleVersion == '9.9.4'
+assert JavaVersion.current() == JavaVersion.VERSION_17
+println 'ATELIER_CANDIDATE_ACTUAL_GRADLE=9.9.4'
+println 'ATELIER_CANDIDATE_ACTUAL_JAVA=17'
+tasks.register('assembleRelease') {
+ doLast {
+  def dest=file('proof'); project.delete(dest); dest.mkdirs()
+  println 'ATELIER_FAST_KOTLIN_BEGIN'
+  def tools=fileTree(new File(gradle.gradleHomeDir,'lib')) { include 'kotlin-*.jar','trove4j*.jar','annotations-*.jar','kotlinx-coroutines*.jar' }
+  def std=tools.files.findAll{it.name=='kotlin-stdlib-2.4.21.jar'}
+  if(std.size()!=1)throw new GradleException('ATELIER_KOTLIN_STDLIB')
+  new URLClassLoader(tools.collect { it.toURI().toURL() } as URL[],ClassLoader.platformClassLoader).withCloseable { cl ->
+   def compiler=cl.loadClass('org.jetbrains.kotlin.cli.jvm.K2JVMCompiler').getDeclaredConstructor().newInstance()
+   def argv=['-no-stdlib','-no-reflect','-classpath',std.first().path,'-jvm-target','17','-d',dest.path,file('Proof.kt').path]
+   if(compiler.exec(System.err,argv as String[]).toString()!='OK')throw new GradleException('ATELIER_KOTLIN_WITNESS_FAILED')
+  }
+  new URLClassLoader([dest.toURI().toURL(),std.first().toURI().toURL()] as URL[], ClassLoader.platformClassLoader).withCloseable { cl ->
+   def klass=cl.loadClass('fr.atelier.proof.KotlinProof')
+   Object[] params=new Object[1]; params[0]=[1,-3,6] as int[]
+   if(klass.getMethod('check',int[].class).invoke(null,params)!=24) throw new GradleException('ATELIER_KOTLIN_WITNESS_RESULT')
+  }
+  println 'ATELIER_FAST_KOTLIN_DONE' 
+ }
+}

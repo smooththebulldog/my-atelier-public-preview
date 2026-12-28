@@ -1,0 +1,68 @@
+gradle.buildFinished { result ->
+    Throwable error = result.failure
+    for(int n=0; error!=null && n<16; n++){
+        def kind=error.class.simpleName
+        if(kind in ['FileNotFoundException','AccessDeniedException','NoSuchFileException','ZipException','IllegalArgumentException','NullPointerException','UnsupportedOperationException','NoSuchMethodError','NoClassDefFoundError','OutOfMemoryError','IOException','ExecException','TransformException','ClassNotFoundException','InvalidUserDataException','MissingPropertyException','MissingMethodException','UnknownHostException','ProcessException','LinkageError','GradleException','IllegalStateException','ExceptionInInitializerError'])
+            println 'ATELIER_CAUSE_'+kind
+        error=error.cause
+    }
+}
+// Fixed local recipe My Météo, no scripts from the source ZIP.
+println 'ATELIER_AGP_APPLY'
+apply plugin: 'com.android.application'
+println 'ATELIER_AGP_READY'
+gradle.projectsEvaluated { println 'ATELIER_AGP_GRAPH' }
+gradle.taskGraph.whenReady { println 'ATELIER_AGP_EXEC' }
+def cfg=new Properties()
+file('atelier.properties').withInputStream { cfg.load(it) }
+android {
+    namespace 'fr.meteo.app'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'fr.meteo.app'
+        minSdk 23
+        targetSdk 35
+        versionCode cfg.getProperty('code').toInteger()
+        versionName cfg.getProperty('version')
+    }
+    sourceSets.main.java.srcDirs=[]
+    compileOptions { coreLibraryDesugaringEnabled true; sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildTypes.release { minifyEnabled false }
+    lint { checkReleaseBuilds false }
+    packaging {
+        resources {
+            excludes += ['META-INF/versions/**','META-INF/DEPENDENCIES']
+            merges += ['META-INF/LICENSE*','META-INF/NOTICE*']
+        }
+    }
+}
+def libs=fileTree('atelier-deps') { include '**/*.jar'; exclude 'desugar_jdk_libs-2.1.5.jar' }
+dependencies { implementation libs; coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5' }
+def src=fileTree('src/main/java') { include '**/*.java' }
+def dest=file('build/meteo-classes')
+def compileMeteo=tasks.register('compileMeteoJava') {
+    dependsOn 'processReleaseResources'
+    inputs.files(src).withPropertyName('sources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(libs).withPropertyName('libraries155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('order155',providers.provider { libs.files.collect { project.relativePath(it) } })
+    inputs.files(file('platform.jar')).withPropertyName('sdk155').withPathSensitivity(PathSensitivity.NAME_ONLY)
+    inputs.files(fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).withPropertyName('resources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    if(System.getenv('ATELIER_TASK_DIR')) outputs.cacheIf('Atelier SHA-256') { true }
+    outputs.dir(dest)
+    doLast {
+        project.delete(dest)
+        dest.mkdirs()
+        def started=System.nanoTime()
+        println 'ATELIER_JAVAC_BEGIN'
+        def cp=files('platform.jar',libs,fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).asPath
+        def argv=['-proc:none','-source','17','-target','17','-encoding','UTF-8','-classpath',cp,'-d',dest.path]+src.files.collect {it.path}.sort()
+        if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,argv as String[])!=0) throw new GradleException('ATELIER_METEO_JAVAC')
+        println 'ATELIER_JAVAC_DONE'
+        println 'ATELIER_TIME_JAVA_MS='+((System.nanoTime()-started).intdiv(1000000L))
+    }
+}
+android.applicationVariants.all { variant ->
+    if (variant.name=='release') variant.registerPreJavacGeneratedBytecode(files(dest).builtBy(compileMeteo))
+}
+

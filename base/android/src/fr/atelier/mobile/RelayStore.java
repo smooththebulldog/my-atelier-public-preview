@@ -1,0 +1,17 @@
+package fr.atelier.mobile;
+import android.content.*;import android.security.keystore.*;import android.util.Base64;import javax.crypto.*;import javax.crypto.spec.GCMParameterSpec;import java.security.KeyStore;import java.nio.charset.StandardCharsets;import java.util.UUID;
+final class RelayStore {
+ static android.content.SharedPreferences prefs(Context c){return c.getSharedPreferences("relay_v1",Context.MODE_PRIVATE);}
+ static boolean enabled(Context c){return prefs(c).getBoolean("enabled",false);}
+ static String device(Context c){String s=prefs(c).getString("device","");if(s.isEmpty()){s=UUID.randomUUID().toString();if(!prefs(c).edit().putString("device",s).commit())throw new IllegalStateException("Identité non enregistrée");}return s;}
+ static void enabled(Context c,boolean on){android.content.SharedPreferences p=prefs(c);android.content.SharedPreferences.Editor e=p.edit().putBoolean("enabled",on);if(on&&!p.getBoolean("enabled",false))e.putLong("enabled_since",System.currentTimeMillis()).remove("ready_comment").remove("last_heartbeat");if(!e.commit())throw new IllegalStateException("État du relais non enregistré");}
+ static void status(Context c,String status){prefs(c).edit().putString("status",status).putLong("status_time",System.currentTimeMillis()).apply();}
+ static String get(Context c,String name){return prefs(c).getString(name,"");}
+ static long number(Context c,String name){return prefs(c).getLong(name,0L);}
+ static void number(Context c,String name,long v){prefs(c).edit().putLong(name,v).apply();}
+ static SecretKey key()throws Exception{KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);String a="atelier-relay-aes-v1";if(ks.containsAlias(a))return (SecretKey)ks.getKey(a,null);KeyGenerator g=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");g.init(new KeyGenParameterSpec.Builder(a,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).setUserAuthenticationRequired(false).build());return g.generateKey();}
+ static void saveSecret(Context c,String field,String value)throws Exception{if(value.isEmpty())return;if(value.contains("\n")||value.contains("\r")||value.length()>2048)throw new IllegalArgumentException("Jeton invalide");Cipher x=Cipher.getInstance("AES/GCM/NoPadding");x.init(Cipher.ENCRYPT_MODE,key());x.updateAAD(field.getBytes(StandardCharsets.UTF_8));byte[] encrypted=x.doFinal(value.getBytes(StandardCharsets.UTF_8));String data=Base64.encodeToString(x.getIV(),Base64.NO_WRAP)+"."+Base64.encodeToString(encrypted,Base64.NO_WRAP);if(!prefs(c).edit().putString(field,data).commit())throw new IllegalStateException("Stockage sécurisé impossible");}
+ static String secret(Context c,String field)throws Exception{String v=get(c,field);if(v.isEmpty())return "";String[] parts=v.split("\\.",2);Cipher x=Cipher.getInstance("AES/GCM/NoPadding");x.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(parts[0],Base64.DEFAULT)));x.updateAAD(field.getBytes(StandardCharsets.UTF_8));return new String(x.doFinal(Base64.decode(parts[1],Base64.DEFAULT)),StandardCharsets.UTF_8);}
+ static void wipe(Context c){prefs(c).edit().remove("relay_secret").remove("github_secret").remove("circle_secret").putBoolean("enabled",false).putBoolean("dispatch_enabled",false).commit();}
+ private RelayStore(){}
+}

@@ -1,0 +1,3 @@
+package fr.atelier.mobile;
+import java.nio.file.*;import java.util.*;import java.lang.reflect.*;
+public class CandidateRealCacheInventoryTest { public static void main(String[] args)throws Exception{Method method=CandidateCacheProof.class.getDeclaredMethod("inventory",Path.class);method.setAccessible(true);Map<?,?> inventory=(Map<?,?>)method.invoke(null,Path.of(args[0]));long classes=inventory.keySet().stream().filter(p->p.toString().contains("$")&&p.toString().endsWith(".class")).count();if(classes==0)throw new AssertionError("no nested classes observed");System.out.println("Cache Gradle réel : "+inventory.size()+" fichiers SHA-256, "+classes+" classes internes acceptées");}}

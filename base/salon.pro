@@ -1,0 +1,12 @@
+-dontobfuscate
+-dontoptimize
+-keep class fr.atelier.mobile.** { *; }
+-keep class org.bouncycastle.** { *; }
+-dontwarn javax.naming.**
+-dontwarn java.awt.**
+-dontwarn javax.mail.**
+-dontwarn javax.activation.**
+-dontwarn org.bouncycastle.jsse.**
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+-dontwarn com.sun.jna.**

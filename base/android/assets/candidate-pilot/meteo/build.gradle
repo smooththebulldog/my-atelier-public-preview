@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' version '9.5.3' }
+assert gradle.gradleVersion == '9.9.4'
+assert JavaVersion.current() == JavaVersion.VERSION_17
+println 'ATELIER_CANDIDATE_ACTUAL_GRADLE=9.9.4'
+println 'ATELIER_CANDIDATE_ACTUAL_JAVA=17'
+android {
+ namespace 'fr.meteo.app'
+ compileSdk { version = release(37) { minorApiLevel = 0 } }
+ buildToolsVersion '37.0.0'
+ defaultConfig { applicationId 'fr.meteo.app'; minSdk 23; targetSdk 35; versionCode 10382; versionName '1.2.182' }
+ compileOptions { coreLibraryDesugaringEnabled true; sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+ buildTypes { release { minifyEnabled false } }
+ packaging { resources { excludes += ['META-INF/versions/**','META-INF/DEPENDENCIES']; merges += ['META-INF/LICENSE*','META-INF/NOTICE*'] } }
+}
+dependencies { implementation fileTree('atelier-deps') { include '**/*.jar' }; coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5' }
+tasks.withType(JavaCompile).configureEach {
+ options.fork=true
+ options.forkOptions.executable=new File(System.getProperty('java.home'),'bin/javac').absolutePath
+ options.incremental=false
+}

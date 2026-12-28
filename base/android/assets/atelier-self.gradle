@@ -1,0 +1,71 @@
+gradle.buildFinished { result ->
+    Throwable error = result.failure
+    for(int n=0; error!=null && n<16; n++){
+        def kind=error.class.simpleName
+        if(kind in ['FileNotFoundException','AccessDeniedException','NoSuchFileException','ZipException','IllegalArgumentException','NullPointerException','UnsupportedOperationException','NoSuchMethodError','NoClassDefFoundError','OutOfMemoryError','IOException','ExecException','TransformException','ClassNotFoundException','InvalidUserDataException','MissingPropertyException','MissingMethodException','UnknownHostException','ProcessException','LinkageError','GradleException','IllegalStateException','ExceptionInInitializerError'])
+            println 'ATELIER_CAUSE_'+kind
+        error=error.cause
+    }
+}
+// App-owned recipe. Never executes project Gradle files from Drive.
+println 'ATELIER_AGP_APPLY'
+apply plugin: 'com.android.application'
+println 'ATELIER_AGP_READY'
+gradle.projectsEvaluated { println 'ATELIER_AGP_GRAPH' }
+gradle.taskGraph.whenReady { println 'ATELIER_AGP_EXEC' }
+def cfg=new Properties(); file('atelier.properties').withInputStream { cfg.load(it) }
+android {
+ namespace 'fr.atelier.mobile'
+ compileSdk 36
+ buildToolsVersion '36.0.0'
+ defaultConfig {
+  applicationId 'fr.atelier.mobile'
+  minSdk 28
+  targetSdk 36
+  versionCode cfg.getProperty('code').toInteger()
+  versionName cfg.getProperty('version')
+  ndk { abiFilters 'arm64-v8a' }
+ }
+ sourceSets.main {
+  manifest.srcFile 'selfsrc/android/AndroidManifest.xml'
+  java.srcDirs=[]
+  res.srcDirs=['selfsrc/android/res']
+  assets.srcDirs=['selfsrc/android/assets']
+  jniLibs.srcDirs=['selfsrc/native']
+ }
+ packaging { jniLibs { useLegacyPackaging=true; keepDebugSymbols += ['**/*.so'] } }
+ // AGP javac is deliberately empty; this avoids the unsupported JDK image transform on Android.
+ // The explicit compileAtelierJava task below still runs javac source/target 17.
+ compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+ buildTypes.release { minifyEnabled false; shrinkResources false }
+ lint { checkReleaseBuilds false }
+}
+def deps=files(fileTree('atelier-libs') { include '*.aar','*.jar' }.files.sort{it.name})
+if(deps.files.size()!=61) throw new GradleException('ATELIER_SELF_LIBS')
+dependencies { implementation deps }
+def src=fileTree('selfsrc/android/src') { include '**/*.java' }
+def dest=file('build/atelier-classes')
+def compileAtelier=tasks.register('compileAtelierJava') {
+ dependsOn 'processReleaseResources'
+ inputs.files(src).withPropertyName('sources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(deps).withPropertyName('libraries155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('order155',providers.provider { deps.files.collect { project.relativePath(it) } })
+    inputs.files(file('platform.jar')).withPropertyName('sdk155').withPathSensitivity(PathSensitivity.NAME_ONLY)
+    inputs.files(fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).withPropertyName('resources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    if(System.getenv('ATELIER_TASK_DIR')) outputs.cacheIf('Atelier SHA-256') { true }
+ outputs.dir(dest)
+ doLast {
+  project.delete(dest);dest.mkdirs();def started=System.nanoTime();println 'ATELIER_JAVAC_BEGIN'
+  def cp=files('platform.jar', fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'},deps.files.findAll{it.name.endsWith('.jar')})
+  def tmp=file('build/atelier-aar-classes');project.delete(tmp);tmp.mkdirs()
+  deps.files.findAll{it.name.endsWith('.aar')}.sort{it.name}.each{aar->
+   def target=new File(tmp,aar.name);target.mkdirs()
+   copy {from zipTree(aar);include 'classes.jar','libs/*.jar';into target}
+  }
+  cp+=fileTree(tmp){include '**/*.jar'}
+  def argv=['-proc:none','-source','17','-target','17','-encoding','UTF-8','-classpath',cp.asPath,'-d',dest.path]+src.files.collect{it.path}.sort()
+  if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,argv as String[])!=0)throw new GradleException('ATELIER_SELF_JAVAC')
+  println 'ATELIER_JAVAC_DONE';println 'ATELIER_TIME_JAVA_MS='+((System.nanoTime()-started).intdiv(1000000L))
+ }
+}
+android.applicationVariants.all{v->if(v.name=='release')v.registerPreJavacGeneratedBytecode(files(dest).builtBy(compileAtelier))}

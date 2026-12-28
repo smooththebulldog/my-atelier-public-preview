@@ -1,0 +1,14 @@
+assert gradle.gradleVersion == '9.9.4'
+assert JavaVersion.current() == JavaVersion.VERSION_17
+println 'ATELIER_CANDIDATE_ACTUAL_GRADLE=9.9.4'
+println 'ATELIER_CANDIDATE_ACTUAL_JAVA=17'
+tasks.register('assembleRelease') {
+ doLast {
+  def compiler=javax.tools.ToolProvider.systemJavaCompiler
+  if(compiler==null)throw new GradleException('ATELIER_CANDIDATE_JAVAC_MISSING')
+  def dir=file('proof');dir.mkdirs();def source=file('Proof.java');source.text='public class Proof { public static int value() { return 42; } }'
+  if(compiler.run(null,null,null,'-proc:none','-d',dir.absolutePath,source.absolutePath)!=0)throw new GradleException('ATELIER_CANDIDATE_JAVAC_FAILED')
+  if(!file('proof/Proof.class').isFile())throw new GradleException('ATELIER_CANDIDATE_CLASS_MISSING')
+  println 'ATELIER_CANDIDATE_BOOTSTRAP_OK'
+ }
+}

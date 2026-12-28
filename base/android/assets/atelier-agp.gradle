@@ -1,0 +1,73 @@
+// Fixed local recipe. No user-supplied build logic, repositories or processors.
+println 'ATELIER_AGP_APPLY'
+apply plugin: "com.android.application"
+println 'ATELIER_AGP_READY'
+gradle.projectsEvaluated { println 'ATELIER_AGP_GRAPH' }
+gradle.taskGraph.whenReady { println 'ATELIER_AGP_EXEC' }
+def config = new Properties()
+file('atelier.properties').withInputStream { config.load(it) }
+def lib = new File(gradle.gradleHomeDir,'lib')
+def std = new File(lib,'kotlin-stdlib-2.0.21.jar')
+android {
+    namespace 'fr.atelier.client'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId config.getProperty('pkg')
+        minSdk 28
+        targetSdk 36
+        versionCode config.getProperty('code').toInteger()
+        versionName '1.'+config.getProperty('code')
+    }
+    sourceSets.main {
+        manifest.srcFile 'AndroidManifest.xml'
+        java.srcDirs=[]
+        res.srcDirs=['res']
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildTypes.release { minifyEnabled false }
+    lint { checkReleaseBuilds false }
+}
+def extra=fileTree('atelier-libs') { include '*.jar','*.aar' }
+def sources=fileTree('src') { include '**/*.kt','**/*.java' }
+def dest=file('build/atelier-kotlin')
+def kt=tasks.register('compileAtelierKotlin') {
+    inputs.files(sources,extra)
+    outputs.dir(dest)
+    dependsOn 'processReleaseResources'
+    doLast {
+        dest.mkdirs()
+        def jars=extra.files.findAll { it.name.endsWith('.jar') }
+        extra.files.findAll { it.name.endsWith('.aar') }.each { aar ->
+            def folder=file("build/atelier-cp/${aar.name}")
+            project.copy { from zipTree(aar); include 'classes.jar','libs/*.jar'; into folder }
+            jars.addAll(fileTree(folder){ include '**/*.jar' }.files)
+        }
+        if (sources.files.any { it.name.endsWith('.kt') }) {
+        def kotlinStart=System.nanoTime()
+        def tools=fileTree(lib) { include 'kotlin-*.jar','trove4j*.jar','annotations-*.jar','kotlinx-coroutines*.jar' }
+        new URLClassLoader(tools.collect { it.toURI().toURL() } as URL[],ClassLoader.platformClassLoader).withCloseable { cl ->
+            def compiler=cl.loadClass('org.jetbrains.kotlin.cli.jvm.K2JVMCompiler').getDeclaredConstructor().newInstance()
+            def cp=files('platform.jar',std,jars,fileTree('build/intermediates') {include '**/R.jar'}).asPath
+            def argv=['-no-stdlib','-no-reflect','-classpath',cp,'-jvm-target','1.8','-d',dest.path]+sources.files.collect {it.path}.sort()
+            if(compiler.exec(System.err,argv as String[]).toString()!='OK') throw new GradleException('Kotlin')
+        }
+        println 'ATELIER_TIME_KOTLIN_MS='+((System.nanoTime()-kotlinStart).intdiv(1000000L))
+        }
+        def javaFiles=sources.files.findAll {it.name.endsWith('.java')}.collect {it.path}.sort()
+        if (javaFiles) {
+            def javaStart=System.nanoTime()
+            println 'ATELIER_JAVAC_BEGIN'
+            def classpath=files(dest,'platform.jar',std,jars,fileTree('build/intermediates') {include '**/R.jar'}).asPath
+            def args=['-proc:none','-source','8','-target','8','-encoding','UTF-8','-classpath',classpath,'-d',dest.path]+javaFiles
+            if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,args as String[])!=0) throw new GradleException('ATELIER_JAVAC_FAILED')
+            println 'ATELIER_JAVAC_DONE'
+            println 'ATELIER_TIME_JAVA_MS='+((System.nanoTime()-javaStart).intdiv(1000000L))
+        }
+    }
+}
+dependencies { implementation files(std); implementation extra }
+android.applicationVariants.all { variant ->
+    if (variant.name=='release') variant.registerPreJavacGeneratedBytecode(files(dest).builtBy(kt))
+}
+tasks.withType(JavaCompile).configureEach { options.compilerArgs.add('-proc:none'); options.fork=false }

@@ -1,0 +1,51 @@
+name: Android Atelier
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        if: hashFiles('package-lock.json') != ''
+        with:
+          node-version: '22'
+          cache: npm
+      - name: React Native
+        if: hashFiles('package-lock.json') != ''
+        run: npm ci
+      - uses: subosito/flutter-action@v2
+        if: hashFiles('pubspec.yaml') != ''
+        with:
+          channel: stable
+          cache: true
+      - name: Flutter
+        if: hashFiles('pubspec.yaml') != ''
+        run: |
+          flutter pub get
+          flutter build apk --release
+      - name: Android Gradle
+        if: hashFiles('pubspec.yaml') == ''
+        run: |
+          if [ -f android/gradlew ]; then cd android; fi
+          bash ./gradlew --no-daemon --build-cache :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/apk/release/*.apk
+            build/app/outputs/flutter-apk/*release*.apk

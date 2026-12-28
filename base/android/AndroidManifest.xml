@@ -1,0 +1,61 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="fr.atelier.mobile" android:versionCode="181" android:versionName="0.5.132">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+        <intent><action android:name="android.intent.action.ASSIST"/></intent>
+        <intent><action android:name="android.intent.action.VOICE_COMMAND"/></intent>
+        <package android:name="com.whatsapp"/><package android:name="com.google.android.apps.youtube.music"/><package android:name="com.waze"/><package android:name="com.openai.chatgpt"/><package android:name="com.termux"/><package android:name="fr.mybabyphone.app"/><package android:name="fr.mymirror.app"/><package android:name="fr.myauto.app"/><package android:name="fr.chrometv.raccourci"/><package android:name="fr.chatgpttv.browser"/><package android:name="fr.meteo.app"/><package android:name="fr.opelplus"/><package android:name="fr.mycallprotect.lite"/>
+        <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+        <intent><action android:name="android.intent.action.VIEW"/><data android:mimeType="application/vnd.android.package-archive"/></intent>
+        <intent><action android:name="android.intent.action.INSTALL_PACKAGE"/><data android:scheme="content"/></intent>
+    </queries>
+    <application android:name=".AtelierApplication" android:allowBackup="false" android:label="My Atelier" android:icon="@drawable/ic_atelier" android:theme="@style/AtelierTheme" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+        <provider android:name=".AtelierUpdateProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/atelier_update_paths"/>
+        </provider>
+        <service android:name=".DotVoicePilotService" android:exported="false" android:foregroundServiceType="microphone"/>
+        <service android:name=".RelayService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled continuously visible private development command relay with explicit stop control; no remote shell, audio, location or surveillance."/>
+        </service>
+        <service android:name=".BabyTransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
+        <service android:name=".RemoteUpdateStage" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
+        <service android:name=".DriveStatusJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
+        <service android:name=".DrivePullJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
+        <service android:name=".BackgroundNativeProbe" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
+        <service android:name=".RelayRecoveryJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
+        <receiver android:name=".InstallDiagnosticReceiver" android:exported="false"/>
+        <receiver android:name=".RelayBootReceiver" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
+        </receiver>
+        <service android:name=".AtelierFirebaseService" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT"/></intent-filter></service>
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false"/>
+        <meta-data android:name="firebase_data_collection_default_enabled" android:value="false"/>
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false"/>
+        <activity android:name=".DotVoicePilotActivity" android:exported="false" android:excludeFromRecents="true"/>
+        <activity android:name=".DotCallActivity" android:exported="false" android:excludeFromRecents="true"/>
+        <activity android:name=".DomotiqueActivity" android:exported="false"/>
+        <activity android:name=".DomotiqueConsentActivity" android:exported="false"/>
+        <activity android:name=".SalonActivity" android:exported="false"/>
+        <activity android:name=".RelayActivity" android:exported="false"/>
+        <activity android:name=".LegacyActivity" android:exported="false"/>
+        <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/vnd.android.package-archive"/><data android:mimeType="application/zip"/><data android:mimeType="application/x-zip-compressed"/><data android:mimeType="application/octet-stream"/></intent-filter>
+        </activity>
+    </application>
+</manifest>

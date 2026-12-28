@@ -1,0 +1,12 @@
+pluginManagement {
+ resolutionStrategy { eachPlugin { if(requested.id.id=='com.android.application') useModule('com.android.tools.build:gradle:9.5.3') } }
+ repositories { maven { url=uri('maven') } }
+}
+dependencyResolutionManagement {
+ repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+ repositories {
+ exclusiveContent { forRepository { maven { url=uri('atelier-maven'); metadataSources { mavenPom(); artifact() } } }; filter { includeVersion('com.android.tools','desugar_jdk_libs','2.1.5'); includeVersion('com.android.tools','desugar_jdk_libs_configuration','2.1.5') } }
+ maven { url=uri('maven') }
+ }
+}
+rootProject.name='AtelierCandidateMeteo'

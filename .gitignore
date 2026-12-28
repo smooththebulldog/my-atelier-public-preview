@@ -1,0 +1,17 @@
+# Local configuration, credentials, generated builds
+.gradle/
+**/build/
+**/.gradle/
+.idea/
+**/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+**/google-services.json
+**/native/
+**/res/raw/*.der

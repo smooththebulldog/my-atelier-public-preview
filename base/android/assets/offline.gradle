@@ -1,0 +1,40 @@
+// Fixed offline Android module. Never invoke classes compiled from the input.
+tasks.register('assembleRelease') {
+    doLast {
+        def lib = new File(gradle.gradleHomeDir,'lib')
+        def std = new File(lib,'kotlin-stdlib-2.0.21.jar')
+        def platform = file('platform.jar')
+        def tools = fileTree(lib) {
+            include 'kotlin-*.jar','trove4j*.jar','annotations-*.jar','kotlinx-coroutines*.jar'
+        }.files
+        def loader = { jars -> new URLClassLoader(jars.collect {it.toURI().toURL()} as URL[], ClassLoader.platformClassLoader) }
+        def classes=file('classes'), out=file('out')
+        classes.mkdirs()
+        out.mkdirs()
+        def sources = { ext -> fileTree('src').matching { include "**/*.${ext}" }.files.collect { it.path }.sort() }
+        def kt=sources('kt'), j=sources('java')
+        def cp=platform.path+File.pathSeparator+std.path
+        def kotlinStart=System.nanoTime()
+        if(kt) loader(tools).withCloseable { cl ->
+            def compiler=cl.loadClass('org.jetbrains.kotlin.cli.jvm.K2JVMCompiler').getDeclaredConstructor().newInstance()
+            def args=['-no-stdlib','-no-reflect','-classpath',cp,'-jvm-target','1.8','-d',classes.path]+kt+j
+            if(compiler.exec(System.err,args as String[]).toString()!='OK') throw new GradleException('Kotlin')
+        }
+        if(kt)println 'ATELIER_TIME_KOTLIN_MS='+((System.nanoTime()-kotlinStart).intdiv(1000000L))
+        if(j){
+            def javaStart=System.nanoTime()
+            def args=['-proc:none','-source','8','-target','8','-classpath',classes.path+File.pathSeparator+cp,'-d',classes.path]+j
+            if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,args as String[])!=0) throw new GradleException('Java')
+            println 'ATELIER_TIME_JAVA_MS='+((System.nanoTime()-javaStart).intdiv(1000000L))
+        }
+        if(!file('classes/fr/atelier/client/MainActivity.class').isFile()) throw new GradleException('Activity')
+        loader([file('d8.jar')]).withCloseable { cl ->
+            def cmd=cl.loadClass('com.android.tools.r8.D8Command')
+            def args=['--release','--min-api','28','--lib',platform.path,'--output',out.path] +
+                fileTree(classes).matching {include '**/*.class'}.files.collect {it.path}.sort()
+            if(kt)args.add(std.path)
+            def config=cmd.parse(args as String[],cl.loadClass('com.android.tools.r8.origin.Origin').unknown()).build()
+            cl.loadClass('com.android.tools.r8.D8').run(config)
+        }
+    }
+}

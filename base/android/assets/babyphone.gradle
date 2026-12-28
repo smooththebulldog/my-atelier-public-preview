@@ -1,0 +1,74 @@
+gradle.buildFinished { result ->
+    Throwable error = result.failure
+    for(int n=0; error!=null && n<16; n++){
+        def kind=error.class.simpleName
+        if(kind in ['FileNotFoundException','AccessDeniedException','NoSuchFileException','ZipException','IllegalArgumentException','NullPointerException','UnsupportedOperationException','NoSuchMethodError','NoClassDefFoundError','OutOfMemoryError','IOException','ExecException','TransformException','ClassNotFoundException','InvalidUserDataException','MissingPropertyException','MissingMethodException','UnknownHostException','ProcessException','LinkageError','GradleException','IllegalStateException','ExceptionInInitializerError'])
+            println 'ATELIER_CAUSE_'+kind
+        error=error.cause
+    }
+}
+println 'ATELIER_AGP_APPLY'
+apply plugin: 'com.android.application'
+println 'ATELIER_AGP_READY'
+gradle.projectsEvaluated { println 'ATELIER_AGP_GRAPH' }
+gradle.taskGraph.whenReady { println 'ATELIER_AGP_EXEC' }
+android {
+    namespace 'fr.mybabyphone.app'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'fr.mybabyphone.app'
+        minSdk 28
+        targetSdk 35
+        versionCode 82
+        versionName '0.9.44'
+        ndk { abiFilters 'arm64-v8a','armeabi-v7a' }
+    }
+    // The pinned module is Kotlin only. Keep the empty javac task off the JDK image transform.
+    sourceSets.main.java.srcDirs=[]
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    lint { checkReleaseBuilds false }
+    packaging { jniLibs { keepDebugSymbols += ['**/*.so'] } }
+}
+def libs=fileTree('libs') { include '*.jar','*.aar' }
+println 'ATELIER_BABY_LIBS'
+if(libs.files.size()!=78) throw new GradleException('ATELIER_BAD_LIBS')
+dependencies { implementation libs }
+def src=fileTree('src/main/java') { include '**/*.kt' }
+def dest=file('build/baby-classes')
+def kt=tasks.register('compileBabyKotlin') {
+    dependsOn 'processReleaseResources'
+    inputs.files(src).withPropertyName('sources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(libs).withPropertyName('libraries155').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('order155',providers.provider { libs.files.collect { project.relativePath(it) } })
+    inputs.files(android.bootClasspath).withPropertyName('sdk155').withPathSensitivity(PathSensitivity.NAME_ONLY)
+    inputs.files(fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).withPropertyName('resources155').withPathSensitivity(PathSensitivity.RELATIVE)
+    if(System.getenv('ATELIER_TASK_DIR')) outputs.cacheIf('Atelier SHA-256') { true }
+    outputs.dir(dest)
+    doLast {
+        project.delete(dest)
+        project.delete(file('build/baby-cp'))
+        dest.mkdirs()
+        println 'ATELIER_BABY_AARS'
+        def jars=libs.files.findAll { it.name.endsWith('.jar') }
+        libs.files.findAll { it.name.endsWith('.aar') }.each { aar ->
+            def folder=file("build/baby-cp/${aar.name}")
+            project.copy { from zipTree(aar); include 'classes.jar','libs/*.jar'; into folder }
+            jars.addAll(fileTree(folder){ include '**/*.jar' }.files)
+        }
+        def cp=files(android.bootClasspath,jars,fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'}).asPath
+        def kotlinStart=System.nanoTime()
+        println 'ATELIER_BABY_KOTLIN'
+        def tools=fileTree(new File(gradle.gradleHomeDir,'lib')) { include 'kotlin-*.jar','trove4j*.jar','annotations-*.jar','kotlinx-coroutines*.jar' }
+        new URLClassLoader(tools.collect { it.toURI().toURL() } as URL[],ClassLoader.platformClassLoader).withCloseable { cl ->
+            def compiler=cl.loadClass('org.jetbrains.kotlin.cli.jvm.K2JVMCompiler').getDeclaredConstructor().newInstance()
+            def argv=['-no-stdlib','-no-reflect','-classpath',cp,'-jvm-target','17','-d',dest.path]+src.files.collect {it.path}.sort()
+            if(compiler.exec(System.err,argv as String[]).toString()!='OK') throw new GradleException('ATELIER_KOTLIN_FAILED')
+            println 'ATELIER_BABY_CLASSES'
+            println 'ATELIER_TIME_KOTLIN_MS='+((System.nanoTime()-kotlinStart).intdiv(1000000L))
+        }
+    }
+}
+android.applicationVariants.all { variant ->
+    if (variant.name=='release') variant.registerPreJavacGeneratedBytecode(files(dest).builtBy(kt))
+}

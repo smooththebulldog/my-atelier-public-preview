@@ -1,0 +1,125 @@
+plugins { id 'com.android.application' version '8.13.2' }
+android {
+    namespace 'fr.atelier.mobile'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'fr.atelier.mobile'
+        minSdk 28
+        targetSdk 36
+        versionCode 181
+        versionName '0.5.132'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets {
+        main {
+            manifest.srcFile 'android/AndroidManifest.xml'
+            java.srcDirs = []
+            res.srcDirs = ['android/res']
+            assets.srcDirs = [layout.buildDirectory.dir("runtimeAssets")]
+            jniLibs.srcDirs = ['native']
+        }
+    }
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/*.so'] }; resources { merges += ['META-INF/LICENSE.md','META-INF/NOTICE.md'] } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildTypes { release { minifyEnabled true; proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"),"salon.pro" } }
+}
+dependencies {
+    implementation "com.google.firebase:firebase-messaging:24.1.2"
+    implementation "com.google.android.gms:play-services-home:17.12.0"
+    implementation 'org.bouncycastle:bcpkix-jdk18on:1.87'
+    implementation 'com.google.android.gms:play-services-home-types:17.12.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.3.20'
+    implementation 'androidx.core:core:1.10.1'
+    constraints { implementation('org.jetbrains.kotlin:kotlin-stdlib-common:2.2.0') { because 'legacy metadata redirects to unified Kotlin JVM stdlib' } }
+    implementation 'com.android.tools.build:apksig:8.13.2'
+    implementation "com.alphacephei:vosk-android:0.3.75"
+}
+def runtimeAssets = tasks.register("prepareRuntimeAssets", Sync) {
+    from("android/assets")
+    exclude "engine.zip", "agp.zip", "platform36.jar", "Android-Atelier-Mobile-moteur.zip"
+    into layout.buildDirectory.dir("runtimeAssets")
+}
+tasks.named("preBuild").configure { dependsOn runtimeAssets }
+configurations { kCompiler }
+dependencies { kCompiler "org.jetbrains.kotlin:kotlin-compiler-embeddable:2.3.20" }
+tasks.register("compilerReady") {doLast {println configurations.kCompiler.files.size()}}
+tasks.register("exportDeps") {
+ doLast {
+  def dir=file("../resolved")
+  dir.mkdirs()
+  file("../runtime.txt").text=configurations.releaseRuntimeClasspath.resolvedConfiguration.resolvedArtifacts.collect { a ->
+   def m=a.moduleVersion.id
+   def path="${m.group.replace('.','/')}/${m.name}/${m.version}/${a.file.name}"
+   def out=new File(dir,path)
+   out.parentFile.mkdirs()
+   out.bytes=a.file.bytes
+   path
+  }.sort().join('\n')
+ }
+}
+def kotlinOut = layout.buildDirectory.dir("classes/salon")
+tasks.register('salonKotlin', JavaExec) {
+ dependsOn 'generateReleaseResources'
+ classpath = configurations.kCompiler
+ mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+ maxHeapSize = "800m"
+ inputs.dir('salon')
+ inputs.files('android/src/fr/atelier/mobile/ActivityConsole.java','android/src/fr/atelier/mobile/SalonControlPolicy.java','android/src/fr/atelier/mobile/DomotiqueGrant.java','android/src/fr/atelier/mobile/HomeTrace.java','build.gradle',android.bootClasspath)
+ outputs.dir(kotlinOut)
+ doFirst {
+  project.delete(kotlinOut.get().asFile)
+  def cp = configurations.releaseRuntimeClasspath.resolvedConfiguration.resolvedArtifacts.collect { a -> def f=a.file; if(f.name=="salon.jar")return null;if(f.name.endsWith(".aar")){def out=file("build/kcp/"+f.name+".jar");out.parentFile.mkdirs();def zip=new java.util.zip.ZipFile(f);try{def ent=zip.getEntry("classes.jar");if(!ent)return null;out.bytes=zip.getInputStream(ent).bytes}finally{zip.close()};return out};return f }.findAll{it!=null}
+  args "-language-version","2.2","-no-stdlib",'-no-reflect','-jvm-target','1.8','-classpath',(android.bootClasspath+cp).join(File.pathSeparator),'-d',kotlinOut.get().asFile,'salon','android/src/fr/atelier/mobile/ActivityConsole.java','android/src/fr/atelier/mobile/SalonControlPolicy.java','android/src/fr/atelier/mobile/DomotiqueGrant.java','android/src/fr/atelier/mobile/HomeTrace.java'
+ }
+}
+tasks.register('salonJar', Jar) {
+ dependsOn 'salonKotlin'
+ from kotlinOut
+ archiveFileName='salon.jar'
+ destinationDirectory=layout.buildDirectory.dir('salon')
+}
+dependencies { implementation files(tasks.named('salonJar')) }
+
+tasks.register("verifyRuntime139") {
+ doLast {
+  def expected = file("runtime.sha256").readLines().sort()
+  def actual = configurations.releaseRuntimeClasspath.resolvedConfiguration.resolvedArtifacts.collect { a ->
+   def m = a.moduleVersion.id
+   def path = "${m.group.replace('.','/')}/${m.name}/${m.version}/${a.file.name}"
+   java.security.MessageDigest.getInstance("SHA-256").digest(a.file.bytes).encodeHex().toString()+"  "+path
+  }.sort()
+  if(actual != expected) { file("../actual-runtime.sha256").text=actual.join("\n")+"\n"; throw new GradleException("Dépendances différentes de runtime.sha256") }
+  println "SHA-256 confirmés pour "+actual.size()+" artefacts"
+ }
+}
+tasks.named("salonKotlin").configure { dependsOn "verifyRuntime139";inputs.file("runtime.sha256") }
+
+def atelierSrc=fileTree('android/src'){include '**/*.java'}
+def atelierDest=file('build/atelier-classes')
+def compileAtelier=tasks.register('compileAtelierJava') {
+ dependsOn 'processReleaseResources','salonJar','verifyRuntime139'
+ inputs.files(atelierSrc)
+ inputs.files('runtime.sha256','build.gradle',android.bootClasspath,tasks.named('salonJar').flatMap {it.archiveFile})
+ inputs.files(fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'})
+ outputs.dir(atelierDest)
+ doLast {
+  project.delete(atelierDest);atelierDest.mkdirs()
+  def tmp=file('build/atelier-aar-classes');project.delete(tmp);tmp.mkdirs()
+  def deps=configurations.releaseRuntimeClasspath.resolvedConfiguration.resolvedArtifacts.collect{it.file}
+  def cp=files(android.bootClasspath,fileTree('build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/processReleaseResources'){include 'R.jar'},deps.findAll{it.name.endsWith('.jar')},tasks.named('salonJar').get().archiveFile.get().asFile)
+  deps.findAll{it.name.endsWith('.aar')}.each{aar->
+    def target=new File(tmp,aar.name);target.mkdirs()
+    copy {from zipTree(aar);include 'classes.jar','libs/*.jar';into target}
+  }
+  cp+=fileTree(tmp){include '**/*.jar'}
+  println 'ATELIER_JAVAC_BEGIN'
+  def argv=['-proc:none','-source','17','-target','17','-encoding','UTF-8','-classpath',cp.asPath,'-d',atelierDest.path]+atelierSrc.files.collect{it.path}.sort()
+  if(javax.tools.ToolProvider.systemJavaCompiler.run(null,null,null,argv as String[])!=0)throw new GradleException('ATELIER_SELF_JAVAC')
+  println 'ATELIER_JAVAC_DONE'
+ }
+}
+android.applicationVariants.all{v->if(v.name=='release')v.registerPreJavacGeneratedBytecode(files(atelierDest).builtBy(compileAtelier))}
